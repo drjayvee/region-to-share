@@ -44,6 +44,7 @@ class PortalScreenCast(QObject):
         self._pipeline = None
         self._appsink = None
         self._region = None  # (x,y,w,h)
+        self._screen_space_size = None  # (w,h) of the full screen in Qt/XWayland space
         self._loop = None
         self._loop_thread = None
         self._session_initialized = False
@@ -379,6 +380,14 @@ class PortalScreenCast(QObject):
                 raise RuntimeError("Unable to open PipeWire remote")
 
             self._region = (x, y, w, h)
+
+            # Store the full screen dimensions in Qt/XWayland space.
+            # On Wayland with fractional scaling, Qt may report a
+            # supersampled resolution (e.g. 7680x3240) that differs from
+            # the actual portal stream resolution (e.g. 5120x2160).
+            screen_geo = QApplication.desktop().screenGeometry()
+            self._screen_space_size = (screen_geo.width(), screen_geo.height())
+            debug_print(f"Screen space size stored: {self._screen_space_size[0]}x{self._screen_space_size[1]}")
             success = self._build_pipeline()
 
             if success:
@@ -495,6 +504,25 @@ class PortalScreenCast(QObject):
                 )
 
                 x, y, w, h = self._region
+
+                # Scale crop coordinates if stream resolution differs from
+                # the Qt/XWayland screen space (Wayland fractional scaling)
+                if self._screen_space_size:
+                    ss_w, ss_h = self._screen_space_size
+                    scale_x = stream_w / ss_w
+                    scale_y = stream_h / ss_h
+                    if scale_x != 1.0 or scale_y != 1.0:
+                        if not getattr(self, "_scaling_logged", False):
+                            debug_print(
+                                f"Scaling crop: stream={stream_w}x{stream_h}, "
+                                f"screen_space={ss_w}x{ss_h}, "
+                                f"scale={scale_x:.4f}x{scale_y:.4f}"
+                            )
+                            self._scaling_logged = True
+                        x = int(x * scale_x)
+                        y = int(y * scale_y)
+                        w = int(w * scale_x)
+                        h = int(h * scale_y)
 
                 if x < 0:
                     x = 0
